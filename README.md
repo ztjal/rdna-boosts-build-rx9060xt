@@ -1,2 +1,2 @@
 # rdna-boosts-build
-Build of stew675's llama-cpp-rdna-boosts
+Windows X64 build of stew675's llama-cpp-rdna-boosts
