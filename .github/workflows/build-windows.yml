@@ -1,0 +1,134 @@
+name: Build RDNA Boosts for Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      boost_tag:
+        description: RDNA Boosts release tag
+        required: true
+        default: v18-8e821c729-r463
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    env:
+      BOOST_TAG: ${{ inputs.boost_tag }}
+
+    steps:
+      - name: Check out llama.cpp and apply the release patches
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git -c core.autocrlf=false clone --depth 1 --branch "$BOOST_TAG" \
+            https://github.com/stew675/llama-cpp-rdna-boosts.git boosts
+
+          base="$(node -p "require('./boosts/release.json').base")"
+          expected_tree="$(node -p "require('./boosts/release.json').tree")"
+
+          git -c core.autocrlf=false clone --filter=blob:none --no-checkout \
+            https://github.com/ggml-org/llama.cpp.git llama.cpp
+
+          cd llama.cpp
+          git config --local core.autocrlf false
+          git switch --detach "$base"
+          bash ../boosts/scripts/apply-all.sh .
+
+          actual_tree="$(git rev-parse 'HEAD^{tree}')"
+          if [[ "$actual_tree" != "$expected_tree" ]]; then
+            echo "Expected Git tree $expected_tree, got $actual_tree" >&2
+            exit 1
+          fi
+
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install TheRock SDK
+        shell: pwsh
+        run: |
+          $sdk = Join-Path $env:RUNNER_TEMP 'rocm-10.2'
+          $archive = Join-Path $env:RUNNER_TEMP 'rocm.tar.gz'
+          $url = 'https://stable.repo.amd.com/rocm/core/tarball/therock-dist-windows-gfx110X-all-10.2.0.tar.gz'
+
+          New-Item -ItemType Directory -Path $sdk | Out-Null
+          curl.exe --fail --location --retry 3 --output $archive $url
+          if ($LASTEXITCODE -ne 0) { throw 'ROCm download failed' }
+
+          tar.exe -xzf $archive -C $sdk --strip-components=1
+          if ($LASTEXITCODE -ne 0) { throw 'ROCm extraction failed' }
+
+          "ROCM_PATH=$sdk" >> $env:GITHUB_ENV
+          "HIP_PATH=$sdk" >> $env:GITHUB_ENV
+          "HIP_PLATFORM=amd" >> $env:GITHUB_ENV
+          "HIP_DEVICE_LIB_PATH=$sdk\lib\llvm\amdgcn\bitcode" >> $env:GITHUB_ENV
+          "$sdk\bin" >> $env:GITHUB_PATH
+
+      - name: Build llama-server and llama-bench
+        working-directory: llama.cpp
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            choco install ninja -y
+            if ($LASTEXITCODE -ne 0) { throw 'Ninja installation failed' }
+          }
+
+          $llvm = Join-Path $env:ROCM_PATH 'lib\llvm\bin'
+          $cmakeArgs = @(
+            '-S', '.', '-B', 'build', '-G', 'Ninja'
+            '-DCMAKE_BUILD_TYPE=Release'
+            "-DCMAKE_PREFIX_PATH=$env:ROCM_PATH"
+            "-DCMAKE_C_COMPILER=$llvm\clang.exe"
+            "-DCMAKE_CXX_COMPILER=$llvm\clang++.exe"
+            '-DGGML_HIP=ON'
+            '-DGGML_HIP_RCCL=OFF'
+            '-DGGML_NATIVE=OFF'
+            '-DGPU_TARGETS=gfx1101'
+            '-DAMDGPU_TARGETS=gfx1101'
+            '-DLLAMA_CURL=OFF'
+            '-DLLAMA_BUILD_TESTS=OFF'
+          )
+
+          cmake @cmakeArgs
+          if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed' }
+
+          cmake --build build --parallel 4 --target llama-server llama-bench
+          if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
+
+      - name: Stage Windows binaries and ROCm runtime
+        shell: pwsh
+        run: |
+          $output = New-Item -ItemType Directory -Path dist
+          Copy-Item 'llama.cpp\build\bin\*.exe' $output.FullName
+          Copy-Item 'llama.cpp\build\bin\*.dll' $output.FullName
+          Copy-Item 'llama.cpp\LICENSE' $output.FullName
+          Copy-Item 'boosts\release.json' $output.FullName
+          Copy-Item "$env:ROCM_PATH\bin\*.dll" $output.FullName
+
+          foreach ($component in @('rocblas', 'hipblaslt')) {
+            foreach ($subdir in @('bin', 'lib')) {
+              $source = Join-Path $env:ROCM_PATH "$subdir\$component\library"
+              if (Test-Path -LiteralPath $source) {
+                $destination = New-Item -ItemType Directory -Force `
+                  -Path (Join-Path $output.FullName $component)
+                Copy-Item -LiteralPath $source -Destination $destination.FullName -Recurse
+                break
+              }
+            }
+          }
+
+          & .\dist\llama-server.exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged server failed to start' }
+
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v7
+        with:
+          name: rdna-boosts-${{ inputs.boost_tag }}-windows-x64-gfx1101
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
