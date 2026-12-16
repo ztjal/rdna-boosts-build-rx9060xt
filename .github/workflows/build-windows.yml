@@ -6,7 +6,7 @@ on:
       boost_tag:
         description: RDNA Boosts release tag
         required: true
-        default: v18-8e821c729-r463
+        default: v20-8e821c729-r542
         type: string
 
 permissions:
@@ -54,7 +54,7 @@ jobs:
         run: |
           $sdk = Join-Path $env:RUNNER_TEMP 'rocm-10.2'
           $archive = Join-Path $env:RUNNER_TEMP 'rocm.tar.gz'
-          $url = 'https://stable.repo.amd.com/rocm/core/tarball/therock-dist-windows-gfx110X-all-10.2.0.tar.gz'
+          $url = 'https://stable.repo.amd.com/rocm/core/tarball/therock-dist-windows-gfx120X-all-10.2.0.tar.gz'
 
           New-Item -ItemType Directory -Path $sdk | Out-Null
           curl.exe --fail --location --retry 3 --output $archive $url
@@ -88,16 +88,17 @@ jobs:
             '-DGGML_HIP=ON'
             '-DGGML_HIP_RCCL=OFF'
             '-DGGML_NATIVE=OFF'
-            '-DGPU_TARGETS=gfx1101'
-            '-DAMDGPU_TARGETS=gfx1101'
+            '-DGPU_TARGETS=gfx1200'
+            '-DAMDGPU_TARGETS=gfx1200'
             '-DLLAMA_CURL=OFF'
             '-DLLAMA_BUILD_TESTS=OFF'
+            '-DGGML_HIP_NO_VMM=OFF'
           )
 
           cmake @cmakeArgs
           if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed' }
 
-          cmake --build build --parallel 4 --target llama-server llama-bench
+          cmake --build build --parallel 4 --target llama-server llama-bench llama-cli
           if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
 
       - name: Stage Windows binaries and ROCm runtime
@@ -128,7 +129,7 @@ jobs:
       - name: Upload Windows build
         uses: actions/upload-artifact@v7
         with:
-          name: rdna-boosts-${{ inputs.boost_tag }}-windows-x64-gfx1101
+          name: rdna-boosts-${{ inputs.boost_tag }}-windows-x64-gfx1200
           path: dist/
           if-no-files-found: error
           compression-level: 0
