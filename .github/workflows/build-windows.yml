@@ -25,13 +25,13 @@ jobs:
           set -euo pipefail
 
           git -c core.autocrlf=false clone --depth 1 --branch "\$BOOST_TAG" \
-            https://github.com boosts
+            https://github.com/stew675/llama-cpp-rdna-boosts.git boosts
 
           base="\$(node -p "require('./boosts/release.json').base")"
           expected_tree="\$(node -p "require('./boosts/release.json').tree")"
 
           git -c core.autocrlf=false clone --filter=blob:none --no-checkout \
-            https://github.com llama.cpp
+            https://github.com/ggml-org/llama.cpp.git llama.cpp
 
           cd llama.cpp
           git config --local core.autocrlf false
@@ -52,7 +52,7 @@ jobs:
       - name: Install TheRock SDK
         shell: pwsh
         run: |
-          \$sdk = Join-Path \(env:RUNNER_TEMP 'rocm-10.2'\)archive = Join-Path \(env:RUNNER_TEMP 'rocm.tar.gz'\)url = 'https://amd.com'
+          \$sdk = Join-Path \(env:RUNNER_TEMP 'rocm-10.2'\)archive = Join-Path \(env:RUNNER_TEMP 'rocm.tar.gz'\)url = 'https://stable.repo.amd.com/rocm/core/tarball/therock-dist-windows-gfx120X-all-10.2.0.tar.gz'
 
           New-Item -ItemType Directory -Path \$sdk | Out-Null
           curl.exe --fail --location --retry 3 --output archive url
