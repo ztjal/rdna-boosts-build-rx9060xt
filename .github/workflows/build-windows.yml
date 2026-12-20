@@ -101,46 +101,64 @@ jobs:
           cmake --build build --parallel 4 --target llama-server llama-bench llama-cli
           if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
 
-      - name: Stage Windows binaries and ROCm runtime
+      - name: Stage application binaries
         shell: pwsh
         run: |
-          $output = New-Item -ItemType Directory -Path dist
-          Copy-Item 'llama.cpp\build\bin\*.exe' $output.FullName
-          Copy-Item 'llama.cpp\build\bin\*.dll' $output.FullName
-          Copy-Item 'llama.cpp\LICENSE' $output.FullName
-          Copy-Item 'boosts\release.json' $output.FullName
-          Copy-Item "$env:ROCM_PATH\bin\*.dll" $output.FullName
+          $app = New-Item -ItemType Directory -Path dist-app
+          Copy-Item 'llama.cpp\build\bin\*.exe' $app.FullName
+          Copy-Item 'llama.cpp\build\bin\*.dll' $app.FullName
+          Copy-Item 'llama.cpp\LICENSE' $app.FullName
+          Copy-Item 'boosts\release.json' $app.FullName
+
+          # ROCm's bin dir is on PATH (added during SDK install), so the
+          # packaged app can be smoke-tested without the runtime files here.
+          & .\dist-app\llama-server.exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged server failed to start' }
+
+      - name: Stage ROCm runtime
+        shell: pwsh
+        run: |
+          $rocm = New-Item -ItemType Directory -Path rocm-runtime
+
+          Copy-Item "$env:ROCM_PATH\bin\*.dll" $rocm.FullName
 
           foreach ($component in @('rocblas', 'hipblaslt')) {
             foreach ($subdir in @('bin', 'lib')) {
               $source = Join-Path $env:ROCM_PATH "$subdir\$component\library"
               if (Test-Path -LiteralPath $source) {
                 $destination = New-Item -ItemType Directory -Force `
-                  -Path (Join-Path $output.FullName $component)
+                  -Path (Join-Path $rocm.FullName $component)
                 Copy-Item -LiteralPath $source -Destination $destination.FullName -Recurse
                 break
               }
             }
           }
 
-          Remove-Item -Path "$($output.FullName)\MIOpenCKGroupedConv_gfx1201.dll" -Force -ErrorAction SilentlyContinue
-          Remove-Item -Path "$($output.FullName)\rocblas\library\*gfx1201*" -Force -ErrorAction SilentlyContinue
-          Remove-Item -Path "$($output.FullName)\hipblaslt\library\gfx1201" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item -Path "$($rocm.FullName)\MIOpenCKGroupedConv_gfx1201.dll" -Force -ErrorAction SilentlyContinue
+          Remove-Item -Path "$($rocm.FullName)\rocblas\library\*gfx1201*" -Force -ErrorAction SilentlyContinue
+          Remove-Item -Path "$($rocm.FullName)\hipblaslt\library\gfx1201" -Recurse -Force -ErrorAction SilentlyContinue
 
-          & .\dist\llama-server.exe --version
-          if ($LASTEXITCODE -ne 0) { throw 'Packaged server failed to start' }
-
-      - name: Compress dist to 7z and generate SHA256
+      - name: Compress both archives to 7z and generate SHA256
         shell: pwsh
         run: |
-          $archive = "rdna-boosts-${{ inputs.boost_tag }}-windows-x64-gfx1200.7z"
-          7z a -t7z -mx=5 -mmt=on $archive .\dist\*
-          if ($LASTEXITCODE -ne 0) { throw '7z compression failed' }
+          $appArchive = "rdna-boosts-${{ inputs.boost_tag }}-windows-x64-gfx1200-app.7z"
+          7z a -t7z -mx=5 -mmt=on $appArchive .\dist-app\*
+          if ($LASTEXITCODE -ne 0) { throw '7z compression (app) failed' }
 
-          $sha = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLower()
-          "$sha $archive" | Out-File -FilePath "$archive.sha256" -Encoding ascii
-          "SHA256_HASH=$sha" >> $env:GITHUB_ENV
-          "ARCHIVE_NAME=$archive" >> $env:GITHUB_ENV
+          $rocmArchive = "rdna-boosts-${{ inputs.boost_tag }}-windows-x64-gfx1200-rocm.7z"
+          7z a -t7z -mx=5 -mmt=on $rocmArchive .\rocm-runtime\*
+          if ($LASTEXITCODE -ne 0) { throw '7z compression (rocm) failed' }
+
+          $appSha = (Get-FileHash -Path $appArchive -Algorithm SHA256).Hash.ToLower()
+          "$appSha $appArchive" | Out-File -FilePath "$appArchive.sha256" -Encoding ascii
+
+          $rocmSha = (Get-FileHash -Path $rocmArchive -Algorithm SHA256).Hash.ToLower()
+          "$rocmSha $rocmArchive" | Out-File -FilePath "$rocmArchive.sha256" -Encoding ascii
+
+          "APP_SHA256_HASH=$appSha" >> $env:GITHUB_ENV
+          "APP_ARCHIVE_NAME=$appArchive" >> $env:GITHUB_ENV
+          "ROCM_SHA256_HASH=$rocmSha" >> $env:GITHUB_ENV
+          "ROCM_ARCHIVE_NAME=$rocmArchive" >> $env:GITHUB_ENV
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -153,13 +171,25 @@ jobs:
             - **Target GPU**: `gfx1200` (RDNA 4)
             - **ROCm / TheRock SDK**: `10.2.0`
 
-            ### SHA256 Checksum
+            ### Usage
+            - **First time**: download both the `app` and `rocm` archives and extract them **into the same folder**.
+            - **Later updates**: only the `app` archive needs to be re-downloaded and extracted over the same folder — the `rocm` runtime rarely changes.
+
+            ### 使用说明（中文）
+            - **首次使用**：请下载 `app` 和 `rocm` 两个压缩包，解压到**同一个文件夹**内。
+            - **以后更新**：只需重新下载 `app` 包并解压覆盖到同一文件夹即可——`rocm` 运行时很少变动。
+
+            ### SHA256 Checksums
             ```text
-            ${{ env.SHA256_HASH }} ${{ env.ARCHIVE_NAME }}
+            # app (llama-server / llama-bench / llama-cli)
+            ${{ env.APP_SHA256_HASH }} ${{ env.APP_ARCHIVE_NAME }}
+
+            # rocm runtime
+            ${{ env.ROCM_SHA256_HASH }} ${{ env.ROCM_ARCHIVE_NAME }}
             ```
           files: |
-            ${{ env.ARCHIVE_NAME }}
-            ${{ env.ARCHIVE_NAME }}.sha256
+            ${{ env.APP_ARCHIVE_NAME }}
+            ${{ env.APP_ARCHIVE_NAME }}.sha256
+            ${{ env.ROCM_ARCHIVE_NAME }}
+            ${{ env.ROCM_ARCHIVE_NAME }}.sha256
           generate_release_notes: false
-
-
