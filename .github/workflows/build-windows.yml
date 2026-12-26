@@ -6,7 +6,7 @@ on:
       boost_tag:
         description: RDNA Boosts release tag
         required: true
-        default: v20-9c6a37dab-r632
+        default: v20-9c6a37dab-r647
         type: string
 
 permissions:
@@ -93,6 +93,7 @@ jobs:
             '-DLLAMA_CURL=OFF'
             '-DLLAMA_BUILD_TESTS=OFF'
             '-DGGML_HIP_NO_VMM=OFF'
+            '-DGGML_AVX2=ON'
           )
 
           cmake @cmakeArgs
