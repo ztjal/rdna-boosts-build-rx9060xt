@@ -6,7 +6,7 @@ on:
       boost_tag:
         description: RDNA Boosts release tag
         required: true
-        default: v20-9c6a37dab-r655
+        default: v20-96585a55b-r688
         type: string
 
 permissions:
