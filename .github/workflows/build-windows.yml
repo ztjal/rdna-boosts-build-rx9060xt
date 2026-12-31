@@ -24,7 +24,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          git -c core.autocrlf=false clone --depth 1 --branch "$BOOST_TAG" \
+          git -c core.autocrlf=false -c core.longpaths=true clone --depth 1 --branch "$BOOST_TAG" \
             https://github.com/stew675/llama-cpp-rdna-boosts.git boosts
 
           base="$(node -p "require('./boosts/release.json').base")"
